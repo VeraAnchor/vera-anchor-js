@@ -1,6 +1,8 @@
 import { postJson, type HfLocalClientConfig } from "../client.js";
 import { executeAnchor } from "./workflow.js";
 import { buildDatasetReceiptV1 } from "./receipt.js";
+import { DatasetError } from "./errors.js";
+import { verifySubmittedAnchorEvidence } from "./verifier.js";
 import {
   parseAnchorPlanRequestV1,
   parseAnchorSubmitRequestV1,
@@ -96,18 +98,12 @@ export type ExecuteDatasetAnchorLocalThenSubmitInput = Readonly<{
   display_name?: string;
   metadata?: Readonly<Record<string, unknown>>;
   evidence_pointer: string;
+  dataset_visibility?: "private" | "org" | "public";
   publish_visibility?: "public" | "unlisted";
   set_active?: boolean;
   issue_certificate?: boolean;
   hooks?: DatasetAnchorProgressHooks;
 }>;
-
-function normalizeFilePointer(rootDir: string): string {
-  const trimmed = String(rootDir || "").trim();
-  if (!trimmed) return "";
-  if (/^[a-z]+:\/\//i.test(trimmed)) return trimmed;
-  return `file://${trimmed}`;
-}
 
 export async function planDatasetAnchorRemote(
   config: HfLocalClientConfig,
@@ -128,6 +124,15 @@ export async function submitDatasetAnchorRemote(
   opts?: { idempotencyKey?: string }
 ): Promise<DatasetAnchorSubmitRemoteResponse> {
   const parsed = parseAnchorSubmitRequestV1(req);
+
+  // Do not send evidence that does not verify locally (the server re-verifies; fail early).
+  const check = verifySubmittedAnchorEvidence({ identity: parsed.identity, evidence: parsed.evidence });
+  if (!check.ok) {
+    throw new DatasetError(
+      `submit_evidence_invalid: ${check.mismatches.map((m) => m.field).join(",")}`,
+      { code: "EVIDENCE_MISMATCH", statusCode: 400 }
+    );
+  }
 
   return postJson<DatasetAnchorSubmitRemoteResponse>(
     config,
@@ -172,9 +177,8 @@ export async function executeDatasetAnchorLocalOnly(
   const localReceipt = buildDatasetReceiptV1({
     mode: "hash_only",
     evidence,
-    evidence_pointer:
-      String(input.evidence_pointer || "").trim() ||
-      normalizeFilePointer(input.root_dir),
+    // No pointer unless the caller gives one: never embed the absolute local root_dir.
+    evidence_pointer: String(input.evidence_pointer || "").trim() || null,
     core: null,
   });
 
@@ -214,6 +218,7 @@ export async function executeDatasetAnchorLocalThenSubmit(
       evidence_pointer: input.evidence_pointer,
       ...(input.display_name ? { display_name: input.display_name } : {}),
       ...(input.metadata ? { metadata: input.metadata } : {}),
+      ...(input.dataset_visibility ? { dataset_visibility: input.dataset_visibility } : {}),
       ...(input.publish_visibility ? { publish_visibility: input.publish_visibility } : {}),
       ...(input.set_active !== undefined ? { set_active: input.set_active } : {}),
       ...(typeof input.issue_certificate === "boolean"

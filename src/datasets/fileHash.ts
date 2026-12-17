@@ -26,14 +26,23 @@ export type HashProgress = Readonly<{
   sha3_512_prefix?: string;
 }>;
 
-async function sha3_512_file(absPath: string, chunkBytes: number): Promise<Uint8Array> {
+// Returns the digest and the number of bytes actually hashed, so the leaf
+// records what was hashed even if the file changed after the scan.
+async function sha3_512_file(
+  absPath: string,
+  chunkBytes: number
+): Promise<{ digest: Uint8Array; bytes: number }> {
   const h = crypto.createHash("sha3-512");
   const stream = fs.createReadStream(absPath, { highWaterMark: chunkBytes });
+  let bytes = 0;
 
   return await new Promise((resolve, reject) => {
-    stream.on("data", (chunk) => h.update(chunk));
+    stream.on("data", (chunk) => {
+      bytes += chunk.length;
+      h.update(chunk);
+    });
     stream.on("error", (e) => reject(e));
-    stream.on("end", () => resolve(new Uint8Array(h.digest())));
+    stream.on("end", () => resolve({ digest: new Uint8Array(h.digest()), bytes }));
   });
 }
 
@@ -60,17 +69,18 @@ export async function hashFiles(
     const i = idx0 + 1;
     onProgress?.({ event: "file_start", path_rel: f.path_rel, index: i, total: files.length });
 
-    let digestBytes: Uint8Array;
+    let hashed: { digest: Uint8Array; bytes: number };
     try {
-      digestBytes = await sha3_512_file(f.abs_path, chunkBytes);
+      hashed = await sha3_512_file(f.abs_path, chunkBytes);
     } catch (e) {
       throw new DatasetError("file_hash_failed", { code: "HASH_FAILED", cause: e, statusCode: 500 });
     }
 
-    const sha3_512 = toHexLower(digestBytes);
+    const sha3_512 = toHexLower(hashed.digest);
+    const bytes = hashed.bytes;
 
     const leafPayload = {
-      bytes: f.bytes,
+      bytes,
       sha3_512,
       ...(redact ? { path_hash: pathHash(f.path_rel) } : { path_rel: f.path_rel }),
     } as const;
@@ -84,7 +94,7 @@ export async function hashFiles(
 
     const rec: HashedFile = Object.freeze({
       ...(redact ? { path_hash: String((leafPayload as any).path_hash) } : { path_rel: f.path_rel }),
-      bytes: f.bytes,
+      bytes,
       sha3_512,
       leaf_hash: leaf.digest,
     });
@@ -96,7 +106,7 @@ export async function hashFiles(
       path_rel: f.path_rel,
       index: i,
       total: files.length,
-      bytes: f.bytes,
+      bytes,
       sha3_512_prefix: sha3_512.slice(0, 16),
     });
   }

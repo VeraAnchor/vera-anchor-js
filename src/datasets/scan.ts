@@ -161,10 +161,8 @@ export async function scanDataset(rootDir: string, rules?: DatasetRules, onProgr
         continue;
       }
 
-      const targetReal = await realpathSafe(abs);
-      ensureUnderRoot(rootReal, targetReal);
-
-      // Reject symlinks by default
+      // lstat before realpath: a forbidden, dangling or escaping symlink is skipped
+      // with a reason instead of aborting the whole scan.
       let lst: fs.Stats;
       try {
         lst = await fs.promises.lstat(abs);
@@ -176,6 +174,18 @@ export async function scanDataset(rootDir: string, rules?: DatasetRules, onProgr
       if (lst.isSymbolicLink()) {
         if (!followSymlinks) {
           onProgress?.({ event: "skip", rel, reason: "symlink_forbidden" });
+          continue;
+        }
+        let linkReal: string;
+        try {
+          linkReal = await fs.promises.realpath(abs);
+        } catch (e) {
+          onProgress?.({ event: "skip", rel, reason: "symlink_target_unresolvable" });
+          continue;
+        }
+        const rootPrefix = rootReal.endsWith(path.sep) ? rootReal : rootReal + path.sep;
+        if (linkReal !== rootReal && !linkReal.startsWith(rootPrefix)) {
+          onProgress?.({ event: "skip", rel, reason: "symlink_escapes_root" });
           continue;
         }
         // If allowed, resolve and then stat target (but still refuse escapes is handled by path.rel check)
@@ -208,6 +218,9 @@ export async function scanDataset(rootDir: string, rules?: DatasetRules, onProgr
         continue;
       }
 
+      // Not a symlink: containment still holds through any followed parent link (defence in depth).
+      ensureUnderRoot(rootReal, await realpathSafe(abs));
+
       if (lst.isDirectory()) {
         q.push({ abs, rel, depth: cur.depth + 1 });
         continue;
@@ -237,6 +250,13 @@ export async function scanDataset(rootDir: string, rules?: DatasetRules, onProgr
 
   // Deterministic ordering
   out.sort((a, b) => (a.path_rel < b.path_rel ? -1 : a.path_rel > b.path_rel ? 1 : 0));
+
+  // Two names can normalise to one path_rel (e.g. "a\\b.txt" and "a/b.txt"): fail closed.
+  for (let i = 1; i < out.length; i++) {
+    if (out[i - 1].path_rel === out[i].path_rel) {
+      throw new DatasetError("duplicate_path_rel", { code: "PATH_DUPLICATE", statusCode: 400 });
+    }
+  }
 
   if (!out.length) throw new DatasetError("no_files_found", { code: "SCAN_EMPTY" });
 

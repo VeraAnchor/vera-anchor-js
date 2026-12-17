@@ -12,10 +12,15 @@ import path from "node:path";
 import { DatasetError } from "./errors.js";
 import { MAX_PATH_CHARS } from "./limits.js";
 
+// C0 control characters (U+0000-U+001F) and DEL (U+007F).
+const RE_CONTROL_CHAR = /[\u0000-\u001f\u007f]/;
+// Windows drive prefix ("C:", "c:x"): never a portable relative path.
+const RE_DRIVE_PREFIX = /^[A-Za-z]:/;
+
 function isSafeSegment(seg: string): boolean {
   if (!seg) return false;
   if (seg === "." || seg === "..") return false;
-  if (seg.includes("\u0000")) return false;
+  if (RE_CONTROL_CHAR.test(seg)) return false;
   return true;
 }
 
@@ -40,6 +45,9 @@ export function normalizeRelPath(rel: string): string {
   }
   if (norm.startsWith("/") || norm.includes("..")) {
     throw new DatasetError("path_invalid_normalized", { code: "PATH_INVALID", statusCode: 400 });
+  }
+  if (RE_DRIVE_PREFIX.test(norm)) {
+    throw new DatasetError("path_drive_prefix_forbidden", { code: "PATH_INVALID", statusCode: 400 });
   }
   if (norm.length > MAX_PATH_CHARS) {
     throw new DatasetError("path_too_long", { code: "PATH_TOO_LONG", statusCode: 400 });

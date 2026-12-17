@@ -1,6 +1,6 @@
 // ============================================================================
 // File: src/datasets/verifier.ts
-// Version: 1.0-hf-datasets-verifier-v1 | 2026-03-06
+// Version: 1.1-hf-datasets-verifier-leaf-recompute | 2026-12-16
 // Purpose:
 //   Verify dataset bundles / receipts and optionally verify against a local directory.
 // Notes:
@@ -17,7 +17,7 @@ import {
   type DatasetReceiptV1,
 } from "./validators.js";
 import { hashJsonDigest } from "../hashing/contract.js";
-import type { AnchorResult, DatasetIdentity, DatasetRules, DatasetBundleV1 } from "./types.js";
+import type { AnchorResult, DatasetIdentity, DatasetRules, DatasetBundleV1, HashedFile } from "./types.js";
 
 export type DatasetVerifyMismatch = Readonly<{
   field: string;
@@ -40,6 +40,20 @@ function recomputeReceiptId(receipt: DatasetReceiptV1): string {
   return hashJsonDigest({
     domain: "va:dataset:receipt:v1",
     value: body,
+    alg: "sha3-512",
+    encoding: "hex_lower",
+  });
+}
+
+function recomputeLeafHash(file: HashedFile): string {
+  return hashJsonDigest({
+    domain: "va:dataset:leaf:v1",
+    value: {
+      ...(file.path_rel ? { path_rel: file.path_rel } : {}),
+      ...(file.path_hash ? { path_hash: file.path_hash } : {}),
+      bytes: file.bytes,
+      sha3_512: file.sha3_512,
+    },
     alg: "sha3-512",
     encoding: "hex_lower",
   });
@@ -69,7 +83,22 @@ export function verifyDatasetBundle(bundle: unknown): DatasetVerifyResult {
   const parsed = parseDatasetBundleV1(bundle) as DatasetBundleV1;
   const mismatches: DatasetVerifyMismatch[] = [];
 
-  const recomputedMerkle = merkleRoot(parsed.files as any);
+  const recomputedFiles = parsed.files.map((file, index) => {
+    const leafHash = recomputeLeafHash(file);
+
+    if (file.leaf_hash !== leafHash) {
+      mismatches.push(
+        mismatch(`files[${index}].leaf_hash`, leafHash, file.leaf_hash)
+      );
+    }
+
+    return Object.freeze({
+      ...file,
+      leaf_hash: leafHash,
+    });
+  });
+
+  const recomputedMerkle = merkleRoot(recomputedFiles);
   const recomputedBundleDigest = bundleDigest(parsed);
   const recomputedFingerprint = datasetFingerprint(parsed);
   const recomputedIdem = idempotencyKey(String(parsed.dataset_identity.dataset_key), recomputedFingerprint);
@@ -146,7 +175,9 @@ export function verifySubmittedAnchorEvidence(opts: {
 
   const recomputedBundleDigest = bundleDigest(bundle);
   const recomputedFingerprint = datasetFingerprint(bundle);
-  const recomputedMerkle = merkleRoot(bundle.files as any).root;
+  const recomputedMerkle = String(
+    bundleCheck.computed?.merkle_root ?? merkleRoot(bundle.files as any).root
+  );
   const recomputedIdem = idempotencyKey(String(bundle.dataset_identity.dataset_key), recomputedFingerprint);
 
   if (opts.evidence.dataset_key !== opts.identity.dataset_key) {
@@ -267,7 +298,9 @@ export async function verifyDatasetMaterialAgainstReceiptOrBundle(opts: {
 
     const recomputedBundleDigest = bundleDigest(bundle);
     const recomputedFingerprint = datasetFingerprint(bundle);
-    const recomputedMerkleRoot = merkleRoot(bundle.files as any).root;
+    const recomputedMerkleRoot = String(
+      bundleCheck.computed?.merkle_root ?? merkleRoot(bundle.files as any).root
+    );
 
     if (local.bundle_digest !== recomputedBundleDigest) {
       mismatches.push(mismatch("local.bundle_digest", recomputedBundleDigest, local.bundle_digest));
