@@ -22,6 +22,7 @@ import type {
   HederaNetwork,
 } from "./types.js";
 import { HF_HASH_CONTRACT_INFO } from "../hashing/contract.js";
+import { normalizeRelPath } from "./pathNorm.js";
 
 const RE_DATASET_KEY = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,255}$/;
 const RE_DATASET_KEY_CANONICAL = /^[a-z0-9][a-z0-9_.:-]{0,255}$/;
@@ -84,6 +85,24 @@ function asBooleanLike(x: unknown, where: string): boolean {
   throw new DatasetValidationError(`${where}_invalid_boolean`, { code: "SCHEMA_INVALID" });
 }
 
+// Evidence documents (bundle and receipt rules): the flag must already be a JSON boolean.
+function asStrictBoolean(x: unknown, where: string): boolean {
+  if (typeof x !== "boolean") {
+    throw new DatasetValidationError(`${where}_invalid_boolean`, { code: "SCHEMA_INVALID" });
+  }
+  return x;
+}
+
+// Bundle evidence: path_rel is used exactly as given (the scanner keeps leading/trailing
+// spaces; trimming here would change the leaf, root and digests of valid bundles).
+function asVerbatimPathRel(x: unknown, where: string, maxLen: number): string | undefined {
+  if (x === undefined) return undefined;
+  const s = asString(x, where);
+  if (!s) return undefined;
+  if (s.length > maxLen) throw new DatasetValidationError(`${where}_too_long`, { code: "SCHEMA_INVALID" });
+  return s;
+}
+
 function expectLiteral<T extends string>(x: unknown, where: string, expected: T): T {
   const s = asString(x, where).trim();
   if (s !== expected) {
@@ -107,6 +126,16 @@ function asOptionalHex512(x: unknown, where: string): string | undefined {
     throw new DatasetValidationError(`${where}_invalid_hex512`, { code: "SCHEMA_INVALID" });
   }
   return s;
+}
+
+// Evidence integers (bytes, counts) must be JSON numbers: numeric strings reject.
+// Request fields keep asOptionalNonNegativeInt's coercion, like the Hash Factory API.
+function asStrictNonNegativeInt(x: unknown, where: string): number | undefined {
+  if (x === undefined || x === null) return undefined;
+  if (typeof x !== "number" || !Number.isInteger(x) || x < 0) {
+    throw new DatasetValidationError(`${where}_invalid_int`, { code: "SCHEMA_INVALID" });
+  }
+  return x;
 }
 
 function asOptionalNonNegativeInt(x: unknown, where: string): number | undefined {
@@ -143,6 +172,18 @@ function parseHederaNetwork(
     });
   }
   return network as HederaNetwork;
+}
+
+function parseDatasetVisibility(
+  x: unknown,
+  where = "dataset_visibility"
+): "private" | "org" | "public" | undefined {
+  if (x === undefined || x === null || x === "") return undefined;
+  const s = asString(x, where).trim().toLowerCase();
+  if (s !== "private" && s !== "org" && s !== "public") {
+    throw new DatasetValidationError(`${where}_invalid`, { code: "SCHEMA_INVALID" });
+  }
+  return s as "private" | "org" | "public";
 }
 
 function parsePublishVisibility(
@@ -362,6 +403,7 @@ export type AnchorExecuteRequestV1 = Readonly<{
   display_name?: string;
   metadata?: Readonly<Record<string, unknown>>;
   evidence_pointer?: string;
+  dataset_visibility?: "private" | "org" | "public";
   publish_visibility?: "public" | "unlisted";
   set_active?: boolean;
   issue_certificate?: boolean;
@@ -382,6 +424,7 @@ export type AnchorSubmitRequestV1 = Readonly<{
   display_name?: string;
   metadata?: Readonly<Record<string, unknown>>;
   evidence_pointer: string;
+  dataset_visibility?: "private" | "org" | "public";
   publish_visibility?: "public" | "unlisted";
   set_active?: boolean;
   issue_certificate?: boolean;
@@ -417,7 +460,7 @@ export function parseAnchorExecuteRequestV1(body: unknown): AnchorExecuteRequest
   if (!isRecord(body)) throw new DatasetValidationError("request_invalid_body", { code: "SCHEMA_INVALID" });
   assertNoUnknownKeys(
     body,
-    ["mode", "identity", "hedera_network", "root_dir", "rules", "display_name", "metadata", "evidence_pointer", "publish_visibility", "set_active", "issue_certificate"],
+    ["mode", "identity", "hedera_network", "root_dir", "rules", "display_name", "metadata", "evidence_pointer", "dataset_visibility", "publish_visibility", "set_active", "issue_certificate"],
     "AnchorExecuteRequestV1"
   );
 
@@ -433,6 +476,7 @@ export function parseAnchorExecuteRequestV1(body: unknown): AnchorExecuteRequest
   const rules = parseRules(body.rules);
   const display_name = asOptionalString(body.display_name, "display_name", MAX_DISPLAY_NAME_LEN);
   const evidence_pointer = asOptionalString(body.evidence_pointer, "evidence_pointer", MAX_POINTER_LEN);
+  const dataset_visibility = parseDatasetVisibility(body.dataset_visibility);
   const publish_visibility_raw = asOptionalString(body.publish_visibility, "publish_visibility", 32);
   const set_active =
     body.set_active === undefined ? undefined : asBooleanLike(body.set_active, "set_active");
@@ -456,6 +500,12 @@ export function parseAnchorExecuteRequestV1(body: unknown): AnchorExecuteRequest
     throw new DatasetValidationError("evidence_pointer_required", { code: "SCHEMA_INVALID" });
   }
 
+  if (mode !== "register_and_anchor" && dataset_visibility !== undefined) {
+    throw new DatasetValidationError("dataset_visibility_requires_register_and_anchor", {
+      code: "SCHEMA_INVALID",
+    });
+  }
+
   return Object.freeze({
     mode,
     identity,
@@ -465,6 +515,7 @@ export function parseAnchorExecuteRequestV1(body: unknown): AnchorExecuteRequest
     ...(display_name !== undefined ? { display_name } : {}),
     ...(metadata !== undefined ? { metadata } : {}),
     ...(evidence_pointer !== undefined ? { evidence_pointer } : {}),
+    ...(dataset_visibility !== undefined ? { dataset_visibility } : {}),
     ...(publish_visibility !== undefined ? { publish_visibility } : {}),
     ...(set_active !== undefined ? { set_active } : {}),
     ...(issue_certificate !== undefined ? { issue_certificate } : {}),
@@ -475,7 +526,7 @@ export function parseAnchorSubmitRequestV1(body: unknown): AnchorSubmitRequestV1
   if (!isRecord(body)) throw new DatasetValidationError("request_invalid_body", { code: "SCHEMA_INVALID" });
   assertNoUnknownKeys(
     body,
-    ["mode", "identity", "hedera_network", "evidence", "display_name", "metadata", "evidence_pointer", "publish_visibility", "set_active", "issue_certificate"],
+    ["mode", "identity", "hedera_network", "evidence", "display_name", "metadata", "evidence_pointer", "dataset_visibility", "publish_visibility", "set_active", "issue_certificate"],
     "AnchorSubmitRequestV1"
   );
 
@@ -489,6 +540,7 @@ export function parseAnchorSubmitRequestV1(body: unknown): AnchorSubmitRequestV1
   const evidence = parseAnchorResultV1(body.evidence);
   const display_name = asOptionalString(body.display_name, "display_name", MAX_DISPLAY_NAME_LEN);
   const evidence_pointer = asOptionalString(body.evidence_pointer, "evidence_pointer", MAX_POINTER_LEN);
+  const dataset_visibility = parseDatasetVisibility(body.dataset_visibility);
   const set_active =
     body.set_active === undefined ? undefined : asBooleanLike(body.set_active, "set_active");
   const issue_certificate =
@@ -526,26 +578,42 @@ export function parseAnchorSubmitRequestV1(body: unknown): AnchorSubmitRequestV1
     evidence_pointer,
     ...(display_name !== undefined ? { display_name } : {}),
     ...(metadata !== undefined ? { metadata } : {}),
+    ...(dataset_visibility !== undefined ? { dataset_visibility } : {}),
     ...(publish_visibility !== undefined ? { publish_visibility } : {}),
     ...(set_active !== undefined ? { set_active } : {}),
     ...(issue_certificate !== undefined ? { issue_certificate } : {}),
   });
 }
 
-function parseHashedFile(x: unknown): HashedFile {
+function isNormalizedRelPath(p: string): boolean {
+  try {
+    return normalizeRelPath(p) === p;
+  } catch {
+    return false;
+  }
+}
+
+function parseHashedFile(x: unknown, redactPaths: boolean): HashedFile {
   if (!isRecord(x)) throw new DatasetValidationError("file_invalid", { code: "SCHEMA_INVALID" });
   assertNoUnknownKeys(x, ["path_rel", "path_hash", "bytes", "sha3_512", "leaf_hash"], "DatasetBundleV1.file");
 
-  const path_rel = asOptionalString(x.path_rel, "path_rel", MAX_ROOT_DIR_LEN);
+  const path_rel = asVerbatimPathRel(x.path_rel, "path_rel", MAX_ROOT_DIR_LEN);
   const path_hash = asOptionalHex512(x.path_hash, "path_hash");
   const sha3_512 = asOptionalHex512(x.sha3_512, "sha3_512");
   const leaf_hash = asOptionalHex512(x.leaf_hash, "leaf_hash");
-  const bytes = asOptionalNonNegativeInt(x.bytes, "bytes");
+  const bytes = asStrictNonNegativeInt(x.bytes, "bytes");
 
   const hasPathRel = Boolean(path_rel);
   const hasPathHash = Boolean(path_hash);
   if (hasPathRel === hasPathHash) {
     throw new DatasetValidationError("file_path_variant_invalid", { code: "SCHEMA_INVALID" });
+  }
+  if (redactPaths !== hasPathHash) {
+    throw new DatasetValidationError("file_redact_paths_mismatch", { code: "SCHEMA_INVALID" });
+  }
+  // The bundle declares posix_rel_no_dotdot: path_rel must already be in normalised form.
+  if (hasPathRel && !isNormalizedRelPath(path_rel as string)) {
+    throw new DatasetValidationError("path_rel_not_normalized", { code: "SCHEMA_INVALID" });
   }
   if (!sha3_512 || !leaf_hash || bytes === undefined) {
     throw new DatasetValidationError("file_invalid", { code: "SCHEMA_INVALID" });
@@ -610,8 +678,8 @@ export function parseDatasetBundleV1(body: unknown): DatasetBundleV1 {
 
   const rules: DatasetBundleV1["rules"] = Object.freeze({
     path_normalization: expectLiteral((body.rules as any).path_normalization, "path_normalization", "posix_rel_no_dotdot"),
-    follow_symlinks: asBooleanLike((body.rules as any).follow_symlinks, "follow_symlinks"),
-    redact_paths: asBooleanLike((body.rules as any).redact_paths, "redact_paths"),
+    follow_symlinks: asStrictBoolean((body.rules as any).follow_symlinks, "follow_symlinks"),
+    redact_paths: asStrictBoolean((body.rules as any).redact_paths, "redact_paths"),
     ordering: expectLiteral((body.rules as any).ordering, "ordering", "path_rel_ascii_asc"),
     merkle_rule: expectLiteral((body.rules as any).merkle_rule, "merkle_rule", "dup_last_on_odd"),
     ...(include_globs ? { include_globs } : {}),
@@ -623,11 +691,21 @@ export function parseDatasetBundleV1(body: unknown): DatasetBundleV1 {
   if (!Array.isArray(body.files)) {
     throw new DatasetValidationError("bundle_files_invalid", { code: "SCHEMA_INVALID" });
   }
-  const files = Object.freeze(body.files.map((f) => parseHashedFile(f)));
+  const files = Object.freeze(body.files.map((f) => parseHashedFile(f, rules.redact_paths)));
+
+  // The bundle declares path_rel_ascii_asc: non-redacted paths must be strictly ascending
+  // (UTF-16 code unit order, as the scanner sorts), which also rules out duplicates.
+  if (!rules.redact_paths) {
+    for (let i = 1; i < files.length; i++) {
+      if (!(String(files[i - 1].path_rel) < String(files[i].path_rel))) {
+        throw new DatasetValidationError("files_path_order_invalid", { code: "SCHEMA_INVALID" });
+      }
+    }
+  }
 
   if (!isRecord(body.merkle)) throw new DatasetValidationError("bundle_merkle_invalid", { code: "SCHEMA_INVALID" });
   assertNoUnknownKeys(body.merkle, ["leaf_count", "root"], "DatasetBundleV1.merkle");
-  const leaf_count = asOptionalNonNegativeInt((body.merkle as any).leaf_count, "leaf_count");
+  const leaf_count = asStrictNonNegativeInt((body.merkle as any).leaf_count, "leaf_count");
   const root = asOptionalHex512((body.merkle as any).root, "root");
   if (leaf_count === undefined || !root) {
     throw new DatasetValidationError("bundle_merkle_invalid", { code: "SCHEMA_INVALID" });
@@ -635,8 +713,8 @@ export function parseDatasetBundleV1(body: unknown): DatasetBundleV1 {
 
   if (!isRecord(body.summary)) throw new DatasetValidationError("bundle_summary_invalid", { code: "SCHEMA_INVALID" });
   assertNoUnknownKeys(body.summary, ["file_count", "total_bytes"], "DatasetBundleV1.summary");
-  const file_count = asOptionalNonNegativeInt((body.summary as any).file_count, "file_count");
-  const total_bytes = asOptionalNonNegativeInt((body.summary as any).total_bytes, "total_bytes");
+  const file_count = asStrictNonNegativeInt((body.summary as any).file_count, "file_count");
+  const total_bytes = asStrictNonNegativeInt((body.summary as any).total_bytes, "total_bytes");
   if (file_count === undefined || total_bytes === undefined) {
     throw new DatasetValidationError("bundle_summary_invalid", { code: "SCHEMA_INVALID" });
   }
@@ -710,6 +788,10 @@ export function parseDatasetReceiptV1(body: unknown): DatasetReceiptV1 {
 
   if (!isRecord(body.rules)) throw new DatasetValidationError("receipt_rules_invalid", { code: "SCHEMA_INVALID" });
   const rules = sanitizeJsonValue(body.rules) as Record<string, unknown>;
+  // Evidence rule flags must be JSON booleans when present (no "true"/"false" strings).
+  for (const flag of ["follow_symlinks", "redact_paths"]) {
+    if (rules[flag] !== undefined) asStrictBoolean(rules[flag], `rules.${flag}`);
+  }
 
   if (!isRecord(body.evidence)) throw new DatasetValidationError("receipt_evidence_invalid", { code: "SCHEMA_INVALID" });
   assertNoUnknownKeys(body.evidence, ["dataset_fingerprint", "bundle_digest", "merkle_root", "idempotency_key", "file_count", "total_bytes"], "DatasetReceiptV1.evidence");
@@ -717,8 +799,8 @@ export function parseDatasetReceiptV1(body: unknown): DatasetReceiptV1 {
   const bundle_digest = asOptionalHex512((body.evidence as any).bundle_digest, "bundle_digest");
   const merkle_root = asOptionalHex512((body.evidence as any).merkle_root, "merkle_root");
   const idempotency_key = asOptionalHex512((body.evidence as any).idempotency_key, "idempotency_key");
-  const file_count = asOptionalNonNegativeInt((body.evidence as any).file_count, "file_count");
-  const total_bytes = asOptionalNonNegativeInt((body.evidence as any).total_bytes, "total_bytes");
+  const file_count = asStrictNonNegativeInt((body.evidence as any).file_count, "file_count");
+  const total_bytes = asStrictNonNegativeInt((body.evidence as any).total_bytes, "total_bytes");
 
   if (
     !dataset_fingerprint ||
