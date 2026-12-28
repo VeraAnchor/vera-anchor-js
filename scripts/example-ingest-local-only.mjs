@@ -66,18 +66,16 @@ function buildMaterial() {
   }
 }
 
-function defaultEvidencePointer(material) {
-  const explicit = String(TEST_EVIDENCE_POINTER || "").trim();
-  if (explicit) return explicit;
-
-  if (material.kind === "file_set") return `file://${material.root_dir}`;
-  if (material.kind === "file") return `file://${material.path}`;
-  return "";
+// The pointer is only what the caller sets. It is never built from
+// TEST_ROOT_DIR or TEST_FILE_PATH; without it the local receipt has no
+// pointers block.
+function explicitEvidencePointer() {
+  return String(TEST_EVIDENCE_POINTER || "").trim();
 }
 
 async function main() {
   const material = buildMaterial();
-  const evidencePointer = defaultEvidencePointer(material);
+  const evidencePointer = explicitEvidencePointer();
   const hederaNetwork = parseOptionalHederaNetwork(TEST_HEDERA_NETWORK);
   if ((material.kind === "text" || material.kind === "json") && !evidencePointer) {
     throw new Error(

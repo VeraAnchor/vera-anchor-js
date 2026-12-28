@@ -41,7 +41,7 @@
     "build": "tsc -p tsconfig.json",
     "clean": "rm -rf dist",
     "test": "npm run test:conformance",
-    "test:conformance": "npm run build && node --test tests/conformance/datasets/datasetV1Conformance.test.mjs tests/conformance/datasets/datasetV1EdgeConformance.test.mjs tests/conformance/datasets/sdkHardening.test.mjs tests/conformance/ingest/ingestV1Conformance.test.mjs tests/conformance/ingest/remoteNetworkBoundary.test.mjs tests/conformance/ingest/pathNormParity.test.mjs",
+    "test:conformance": "npm run build && node --test tests/conformance/datasets/datasetV1Conformance.test.mjs tests/conformance/datasets/datasetV1EdgeConformance.test.mjs tests/conformance/datasets/sdkHardening.test.mjs tests/conformance/ingest/ingestV1Conformance.test.mjs tests/conformance/ingest/remoteNetworkBoundary.test.mjs tests/conformance/ingest/pathNormParity.test.mjs tests/conformance/ingest/evidencePointer.test.mjs",
     "test:conformance:datasets": "npm run build && node --test tests/conformance/datasets/datasetV1Conformance.test.mjs tests/conformance/datasets/datasetV1EdgeConformance.test.mjs tests/conformance/datasets/sdkHardening.test.mjs",
     "test:conformance:ingest": "npm run build && node --test tests/conformance/ingest/ingestV1Conformance.test.mjs"
   },
