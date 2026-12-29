@@ -196,7 +196,7 @@ For submit flows, use an org-scoped ingest domain:
 hf:ingest|org:<org_uuid>
 ```
 
-For `text` and `json` material, set an explicit `evidence_pointer`. These material kinds do not infer a default pointer from a filesystem path.
+`evidence_pointer` is always the caller's value, for every material kind (`file_set`, `file`, `text`, `json`). The SDK never derives one from `material.path` or `material.root_dir`. Local-only runs may omit it: the receipt then has no `pointers` block and its `receipt_id` does not depend on the directory the files were read from. `executeIngestLocalThenSubmit` requires it and throws `EVIDENCE_POINTER_REQUIRED` before any request is sent when it is missing or blank. Any non-empty string of at most 2048 characters is accepted (`s3://...`, `urn:...`, `file://...`). The pointer is written into the receipt, is part of `receipt_id`, and is sent to Hash Factory on submit, so choose a value you are willing to disclose; an absolute `file://` path reveals local directory names.
 
 ### Local only
 

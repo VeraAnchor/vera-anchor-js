@@ -2,6 +2,47 @@
 
 All notable changes to `vera-anchor` will be documented here.
 
+## [Unreleased]
+
+### Breaking changes
+
+- Ingest no longer derives a default `evidence_pointer` from `material.path`
+  (`file`) or `material.root_dir` (`file_set`). The pointer is the caller's
+  value or absent. The 0.3.0 entries about the default evidence pointer applied
+  to Datasets only; Ingest kept the `file://<absolute path>` default until this
+  change.
+- `executeIngestLocalThenSubmit` without an `evidence_pointer` now throws
+  `EVIDENCE_POINTER_REQUIRED` (`evidence_pointer_required_for_submit`) for
+  `file` and `file_set` material before any request is sent, as it already did
+  for `text` and `json`.
+- `executeIngestLocalOnly` without an `evidence_pointer` returns a receipt with
+  no `pointers` block for `file` and `file_set` material. Its `receipt_id`
+  differs from the one 0.3.0 produced for the same files and no longer depends
+  on the directory.
+
+### Security
+
+- An absolute local path no longer reaches an Ingest receipt or the
+  `/v1/ingest/submit` request body unless the caller supplies it.
+
+### Unchanged
+
+- Explicit pointers, including `file://` values, are kept as given (trimmed).
+  Passing the earlier `file://<absolute path>` value explicitly reproduces the
+  0.3.0 receipt.
+- Fingerprint, bundle digest, Merkle root and evidence idempotency key do not
+  depend on the pointer and are unchanged. Receipts already issued keep
+  verifying.
+- Resubmitting evidence that was submitted before with a different pointer is
+  not a duplicate of the earlier submission: the receipt differs. To repeat an
+  earlier submission, pass the pointer used then.
+
+### Added
+
+- Ingest evidence-pointer regression coverage
+  (`tests/conformance/ingest/evidencePointer.test.mjs`), sharing synthetic
+  inputs and expected receipt identities with the Python SDK.
+
 ## [0.3.0] — 2026-12-17
 
 ### Breaking changes

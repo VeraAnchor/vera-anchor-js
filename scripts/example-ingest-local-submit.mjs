@@ -144,23 +144,20 @@ function buildMaterial() {
   }
 }
 
-function defaultEvidencePointer(material) {
-  const explicit = String(TEST_EVIDENCE_POINTER || "").trim();
-  if (explicit) return explicit;
-
-  if (material.kind === "file_set") return `file://${material.root_dir}`;
-  if (material.kind === "file") return `file://${material.path}`;
-  return "";
+// Submit needs a pointer the caller chose. It is never built from
+// TEST_ROOT_DIR or TEST_FILE_PATH.
+function explicitEvidencePointer() {
+  return String(TEST_EVIDENCE_POINTER || "").trim();
 }
 
 async function main() {
   const material = buildMaterial();
-  const evidencePointer = defaultEvidencePointer(material);
+  const evidencePointer = explicitEvidencePointer();
 
-  if ((material.kind === "text" || material.kind === "json") && !evidencePointer) {
+  if (!evidencePointer) {
     throw new Error(
       `Missing TEST_EVIDENCE_POINTER for ${material.kind}. ` +
-      "For text/json material, set an explicit evidence pointer such as inline://hello-world."
+      "Submit requires an explicit evidence pointer such as s3://your-bucket/path or inline://hello-world."
     );
   }
 

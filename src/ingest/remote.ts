@@ -11,7 +11,6 @@
 //   - Uses HF only at explicit network boundaries.
 // ============================================================================
 
-import { pathToFileURL } from "node:url";
 import { postJson, type HfLocalClientConfig } from "../client.js";
 import { executeIngest, type ExecuteHooks } from "./execute.js";
 import { buildIngestReceiptV1, type IngestReceiptV1 } from "./receipt.js";
@@ -113,25 +112,11 @@ function normalizeHederaNetwork(value: unknown): HederaNetwork | null {
   return network;
 }
 
-function normalizeFilePointer(input: IngestInput): string {
-  const explicit = String(input.evidence_pointer ?? "").trim();
-  if (explicit) return explicit;
-
-  if (input.material.kind === "file_set") {
-    const rootDir = String(input.material.root_dir || "").trim();
-    if (!rootDir) return "";
-    if (/^[a-z][a-z0-9+.-]*:\/\//i.test(rootDir)) return rootDir;
-    return pathToFileURL(rootDir).href;
-  }
-
-  if (input.material.kind === "file") {
-    const filePath = String(input.material.path || "").trim();
-    if (!filePath) return "";
-    if (/^[a-z][a-z0-9+.-]*:\/\//i.test(filePath)) return filePath;
-    return pathToFileURL(filePath).href;
-  }
-
-  return "";
+// The pointer is the caller's value or absent. It is never derived from
+// material.path or material.root_dir: a local path must not reach a receipt or
+// an outbound request unless the caller supplied it.
+function explicitEvidencePointer(input: IngestInput): string {
+  return String(input.evidence_pointer ?? "").trim();
 }
 
 export async function planIngestRemote(
@@ -207,7 +192,7 @@ export async function executeIngestLocalOnly(
     evidence,
     domain: parsed.domain ?? null,
     proof_date: parsed.proof_date ?? null,
-    evidence_pointer: normalizeFilePointer(parsed) || null,
+    evidence_pointer: explicitEvidencePointer(parsed) || null,
     metadata: parsed.metadata ?? null,
     core: null,
   });
@@ -260,7 +245,7 @@ export async function executeIngestLocalThenSubmit(
     throw err;
   }
 
-  const evidencePointer = normalizeFilePointer(parsed);
+  const evidencePointer = explicitEvidencePointer(parsed);
   if (!evidencePointer) {
     const err = new Error("evidence_pointer_required_for_submit");
     (err as any).code = "EVIDENCE_POINTER_REQUIRED";
